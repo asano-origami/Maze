@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Maze FPS</title>
+    <!-- Tailwind CSS for UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js (r128) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- PointerLockControls -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/PointerLockControls.js"></script>
+    
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; }
+        #canvas-container { width: 100vw; height: 100vh; display: block; }
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .interactive { pointer-events: auto; }
+        
+        /* クロスヘア（照準）のスタイル */
+        .crosshair {
+            position: absolute;
+            top: 50%; left: 50%;
+            width: 6px; height: 6px;
+            background-color: white;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            mix-blend-mode: difference;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <!-- 3D描画用コンテナ -->
+    <div id="canvas-container"></div>
+    
+    <!-- UIオーバーレイ -->
+    <div id="ui-container" class="ui-layer flex items-center justify-center">
+        <!-- スタート画面 -->
+        <div id="start-screen" class="interactive bg-gray-900/80 border border-cyan-500 text-white p-10 rounded-2xl text-center backdrop-blur-md shadow-[0_0_40px_rgba(0,255,255,0.2)] transition-opacity duration-300">
+            <h1 class="text-5xl font-black mb-4 text-cyan-400 tracking-wider">3D MAZE FPS</h1>
+            <p class="mb-8 text-gray-300 leading-relaxed">
+                <span class="inline-block bg-gray-800 px-2 py-1 rounded text-sm mr-2">W</span>
+                <span class="inline-block bg-gray-800 px-2 py-1 rounded text-sm mr-2">A</span>
+                <span class="inline-block bg-gray-800 px-2 py-1 rounded text-sm mr-2">S</span>
+                <span class="inline-block bg-gray-800 px-2 py-1 rounded text-sm mr-2">D</span>
+                または矢印キーで移動<br>
+                マウス操作で視点移動<br><br>
+                ダンジョンの奥深くにある<strong class="text-yellow-400">宝箱</strong>を探し出せ！
+            </p>
+            <p class="animate-pulse text-yellow-400 font-bold text-xl cursor-pointer hover:text-yellow-300" id="click-to-start">
+                [ 画面をクリックしてスタート ]
+            </p>
+            <!-- HINTボタン（ポーズ画面でのみ表示） -->
+            <button id="hint-btn" class="hidden mt-6 mx-auto bg-gray-800 hover:bg-gray-700 text-blue-300 font-bold py-2 px-8 rounded-full text-lg transition-colors border border-blue-500 shadow-[0_0_15px_rgba(0,100,255,0.4)]">
+                💡 HINT (マップを見る)
+            </button>
+        </div>
+        
+        <!-- プレイ中の照準 -->
+        <div id="crosshair" class="crosshair"></div>
+        
+        <!-- マップ画面 -->
+        <div id="map-screen" class="interactive hidden bg-gray-900/95 border-2 border-blue-500 text-white p-6 rounded-2xl text-center backdrop-blur-lg shadow-[0_0_50px_rgba(0,100,255,0.3)] flex-col items-center absolute">
+            <h2 class="text-3xl font-bold mb-4 text-blue-300">DUNGEON MAP</h2>
+            <canvas id="map-canvas" width="400" height="400" class="border border-gray-600 rounded bg-black mb-6"></canvas>
+            <div class="flex gap-4 justify-center text-sm mb-6">
+                <span class="flex items-center"><span class="w-3 h-3 bg-blue-500 rounded-full mr-2"></span>現在地</span>
+                <span class="flex items-center"><span class="w-3 h-3 bg-yellow-500 mr-2"></span>宝箱</span>
+                <span class="flex items-center"><span class="w-3 h-3 bg-white mr-2 border border-gray-400"></span>通路</span>
+            </div>
+            <button id="close-map-btn" class="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-8 rounded-full text-lg transition-colors">
+                閉じる
+            </button>
+        </div>
+
+        <!-- クリア画面 -->
+        <div id="clear-screen" class="interactive hidden bg-gray-900/90 border-2 border-yellow-500 text-white p-12 rounded-2xl text-center backdrop-blur-lg shadow-[0_0_50px_rgba(255,215,0,0.4)]">
+            <h2 class="text-7xl font-extrabold mb-4 text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 to-yellow-200">CLEAR!</h2>
+            <p class="mb-10 text-2xl text-gray-200">迷路からの脱出に成功しました！</p>
+            <button id="retry-btn" class="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold py-4 px-12 rounded-full text-xl transition-all transform hover:scale-105 shadow-lg">
+                RETRY (次の迷路へ)
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. グローバル設定と変数 ---
+        const MAZE_WIDTH = 25;  // 奇数であること
+        const MAZE_HEIGHT = 25; // 奇数であること
+        const CELL_SIZE = 5;
+        const WALL_HEIGHT = 6;
+        const PLAYER_RADIUS = 1.0;
+        const PLAYER_HEIGHT = 3;
+
+        let scene, camera, renderer, controls;
+        let maze = [];
+        let instancedWalls;
+        let chestGroup;
+        let chestLidGroup; // 宝箱のフタのアニメーション用
+        let playerLight;
+        
+        let prevTime = performance.now();
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        
+        let moveForward = false;
+        let moveBackward = false;
+        let moveLeft = false;
+        let moveRight = false;
+
+        let gameState = 'title'; // 'title', 'playing', 'clear'
+
+        // UI要素
+        const startScreen = document.getElementById('start-screen');
+        const clearScreen = document.getElementById('clear-screen');
+        const crosshair = document.getElementById('crosshair');
+        const retryBtn = document.getElementById('retry-btn');
+        const hintBtn = document.getElementById('hint-btn');
+        const mapScreen = document.getElementById('map-screen');
+        const closeMapBtn = document.getElementById('close-map-btn');
+
+        // --- 2. 初期化処理 ---
+        function init() {
+            // シーン
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a24);
+            scene.fog = new THREE.Fog(0x1a1a24, 0, CELL_SIZE * 12);
+
+            // カメラ
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            // レンダラー
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // コントロール (FPS視点)
+            controls = new THREE.PointerLockControls(camera, document.body);
+
+            // 照明（ダンジョン全体を少し明るく）
+            const ambientLight = new THREE.AmbientLight(0x555566);
+            scene.add(ambientLight);
+
+            // プレイヤー周辺を照らすライト（たいまつ代わり、暖色系）
+            playerLight = new THREE.PointLight(0xffaa55, 1.2, CELL_SIZE * 6);
+            scene.add(playerLight);
+
+            // 天井と床の作成
+            createEnvironment();
+
+            // イベントリスナー設定
+            setupEvents();
+
+            // 最初のレベルを生成
+            generateLevel();
+
+            // アニメーションループ開始
+            animate();
+        }
+
+        // --- 3. 迷路の生成アルゴリズム (穴掘り法) ---
+        function generateMazeData() {
+            // 初期化: すべて壁(1)
+            const grid = Array.from({ length: MAZE_HEIGHT }, () => Array(MAZE_WIDTH).fill(1));
+            
+            // スタート位置 (1, 1) を通路(0)にする
+            const startX = 1;
+            const startY = 1;
+            grid[startY][startX] = 0;
+            
+            const stack = [{ x: startX, y: startY }];
+            const dirs = [
+                { dx: 0, dy: -2 }, { dx: 2, dy: 0 },
+                { dx: 0, dy: 2 }, { dx: -2, dy: 0 }
+            ];
+            
+            while (stack.length > 0) {
+                const current = stack[stack.length - 1];
+                let carved = false;
+                
+                // 方向をランダムにシャッフル
+                const shuffledDirs = [...dirs].sort(() => Math.random() - 0.5);
+                
+                for (const dir of shuffledDirs) {
+                    const nx = current.x + dir.dx;
+                    const ny = current.y + dir.dy;
+                    
+                    // 範囲内かつ、2歩先が壁であるか
+                    if (nx > 0 && nx < MAZE_WIDTH - 1 && ny > 0 && ny < MAZE_HEIGHT - 1 && grid[ny][nx] === 1) {
+                        // 通路にする (現在地と2歩先の間の壁も壊す)
+                        grid[current.y + dir.dy / 2][current.x + dir.dx / 2] = 0;
+                        grid[ny][nx] = 0;
+                        stack.push({ x: nx, y: ny });
+                        carved = true;
+                        break;
+                    }
+                }
+                
+                if (!carved) {
+                    stack.pop(); // 掘り進めなくなったら一つ戻る
+                }
+            }
+            return grid;
+        }
+
+        // --- 3.5. プロシージャルテクスチャ生成 ---
+        function createBrickTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            
+            // 目地の色
+            ctx.fillStyle = '#656565';
+            ctx.fillRect(0, 0, 512, 512);
+            
+            const rows = 10;
+            const cols = 5;
+            const bWidth = 512 / cols;
+            const bHeight = 512 / rows;
+            const gap = 4;
+            
+            for(let y=0; y<rows; y++) {
+                let offset = (y % 2 === 0) ? 0 : bWidth / 2;
+                for(let x=-1; x<cols+1; x++) {
+                    let bx = x * bWidth + offset;
+                    let by = y * bHeight;
+                    // レンガの色にばらつきを出す
+                    let r = 100 + Math.random() * 40;
+                    let g = 70 + Math.random() * 30;
+                    let b = 50 + Math.random() * 20;
+                    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+                    ctx.fillRect(bx + gap/2, by + gap/2, bWidth - gap, bHeight - gap);
+                    // ハイライトとシャドウで立体感を出す
+                    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+                    ctx.fillRect(bx + gap/2, by + gap/2, bWidth - gap, 3);
+                    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+                    ctx.fillRect(bx + gap/2, by + bHeight - gap/2 - 3, bWidth - gap, 3);
+                    ctx.fillRect(bx + bWidth - gap/2 - 3, by + gap/2, 3, bHeight - gap);
+                }
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            return tex;
+        }
+
+        function createStoneTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#444';
+            ctx.fillRect(0, 0, 512, 512);
+            
+            const size = 64;
+            for(let y=0; y<512; y+=size) {
+                for(let x=0; x<512; x+=size) {
+                    let c = 60 + Math.random() * 30;
+                    ctx.fillStyle = `rgb(${c},${c},${c})`;
+                    ctx.fillRect(x+2, y+2, size-4, size-4);
+                }
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(MAZE_WIDTH, MAZE_HEIGHT);
+            return tex;
+        }
+
+        function createWoodTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#5c4033'; // ダークブラウン
+            ctx.fillRect(0, 0, 256, 256);
+            ctx.fillStyle = '#3e2723';
+            for(let i=0; i<50; i++) {
+                ctx.fillRect(Math.random()*256, 0, Math.random()*10+2, 256);
+            }
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        // --- 4. 3D空間の構築 ---
+        function createEnvironment() {
+            // 床
+            const floorGeo = new THREE.PlaneGeometry(MAZE_WIDTH * CELL_SIZE, MAZE_HEIGHT * CELL_SIZE);
+            const floorTex = createStoneTexture();
+            const floorMat = new THREE.MeshLambertMaterial({ map: floorTex });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            scene.add(floor);
+
+            // 天井
+            const ceilGeo = new THREE.PlaneGeometry(MAZE_WIDTH * CELL_SIZE, MAZE_HEIGHT * CELL_SIZE);
+            const ceilTex = createStoneTexture();
+            const ceilMat = new THREE.MeshLambertMaterial({ map: ceilTex });
+            const ceiling = new THREE.Mesh(ceilGeo, ceilMat);
+            ceiling.rotation.x = Math.PI / 2;
+            ceiling.position.y = WALL_HEIGHT;
+            scene.add(ceiling);
+        }
+
+        function generateLevel() {
+            maze = generateMazeData();
+
+            // 既存の壁やゴールがあれば削除
+            if (instancedWalls) {
+                scene.remove(instancedWalls);
+                instancedWalls.geometry.dispose();
+                instancedWalls.material.dispose();
+            }
+            if (chestGroup) {
+                scene.remove(chestGroup);
+            }
+
+            // 1. 壁の構築 (InstancedMeshで最適化)
+            const wallGeo = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
+            // リアルなレンガ壁マテリアル
+            const brickTex = createBrickTexture();
+            const wallMat = new THREE.MeshLambertMaterial({ map: brickTex });
+            
+            let wallCount = 0;
+            for (let y = 0; y < MAZE_HEIGHT; y++) {
+                for (let x = 0; x < MAZE_WIDTH; x++) {
+                    if (maze[y][x] === 1) wallCount++;
+                }
+            }
+
+            instancedWalls = new THREE.InstancedMesh(wallGeo, wallMat, wallCount);
+            const dummy = new THREE.Object3D();
+            let i = 0;
+
+            for (let y = 0; y < MAZE_HEIGHT; y++) {
+                for (let x = 0; x < MAZE_WIDTH; x++) {
+                    if (maze[y][x] === 1) {
+                        dummy.position.set(
+                            (x - MAZE_WIDTH / 2) * CELL_SIZE + (CELL_SIZE/2), 
+                            WALL_HEIGHT / 2, 
+                            (y - MAZE_HEIGHT / 2) * CELL_SIZE + (CELL_SIZE/2)
+                        );
+                        dummy.updateMatrix();
+                        instancedWalls.setMatrixAt(i++, dummy.matrix);
+                    }
+                }
+            }
+            scene.add(instancedWalls);
+
+            // 2. 宝箱の配置 (右下の通路)
+            chestGroup = new THREE.Group();
+            
+            const woodTex = createWoodTexture();
+            const chestMat = new THREE.MeshLambertMaterial({ map: woodTex });
+            const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd700, metalness: 0.8, roughness: 0.2 });
+            const ironMat = new THREE.MeshStandardMaterial({ color: 0x555555, metalness: 0.9, roughness: 0.4 });
+
+            const chestWidth = CELL_SIZE * 0.6;
+            const chestHeight = CELL_SIZE * 0.4;
+            const chestDepth = CELL_SIZE * 0.4;
+
+            // 本体（下半分）
+            const bodyGeo = new THREE.BoxGeometry(chestWidth, chestHeight, chestDepth);
+            const bodyMesh = new THREE.Mesh(bodyGeo, chestMat);
+            bodyMesh.position.y = chestHeight / 2;
+            chestGroup.add(bodyMesh);
+
+            // 本体の金属枠
+            const edgeGeo = new THREE.BoxGeometry(chestWidth + 0.1, 0.2, chestDepth + 0.1);
+            const edgeMesh = new THREE.Mesh(edgeGeo, ironMat);
+            edgeMesh.position.y = chestHeight / 2;
+            chestGroup.add(edgeMesh);
+
+            // フタのグループ（ヒンジ軸を奥に設定）
+            chestLidGroup = new THREE.Group();
+            chestLidGroup.position.set(0, chestHeight, -chestDepth / 2);
+
+            // フタの形状（かまぼこ型・半円柱）
+            const lidRadius = chestDepth / 2;
+            const lidGeo = new THREE.CylinderGeometry(lidRadius, lidRadius, chestWidth, 16, 1, false, 0, Math.PI);
+            const lidMesh = new THREE.Mesh(lidGeo, chestMat);
+            lidMesh.rotation.z = Math.PI / 2;
+            lidMesh.rotation.x = Math.PI / 2;
+            lidMesh.position.set(0, 0, chestDepth / 2);
+            chestLidGroup.add(lidMesh);
+
+            // フタの金の装飾帯
+            const bandGeo = new THREE.CylinderGeometry(lidRadius + 0.05, lidRadius + 0.05, 0.3, 16, 1, false, 0, Math.PI);
+            const bandMesh1 = new THREE.Mesh(bandGeo, goldMat);
+            bandMesh1.rotation.copy(lidMesh.rotation);
+            bandMesh1.position.set(-chestWidth / 3, 0, chestDepth / 2);
+            chestLidGroup.add(bandMesh1);
+
+            const bandMesh2 = new THREE.Mesh(bandGeo, goldMat);
+            bandMesh2.rotation.copy(lidMesh.rotation);
+            bandMesh2.position.set(chestWidth / 3, 0, chestDepth / 2);
+            chestLidGroup.add(bandMesh2);
+
+            // 金の装飾（鍵穴部分）
+            const lockGeo = new THREE.BoxGeometry(0.3, 0.4, 0.1);
+            const lockMesh = new THREE.Mesh(lockGeo, goldMat);
+            lockMesh.position.set(0, -lidRadius * 0.2, chestDepth + 0.05); // フタの前面
+            chestLidGroup.add(lockMesh);
+
+            chestGroup.add(chestLidGroup);
+
+            // 迷路の右下(端から1マス内側)をゴールとする
+            const goalX = MAZE_WIDTH - 2;
+            const goalY = MAZE_HEIGHT - 2;
+            maze[goalY][goalX] = 0; // 念のため通路を確保
+            
+            chestGroup.position.set(
+                (goalX - MAZE_WIDTH / 2) * CELL_SIZE + (CELL_SIZE/2),
+                0, // 床に置く
+                (goalY - MAZE_HEIGHT / 2) * CELL_SIZE + (CELL_SIZE/2)
+            );
+
+            // 宝箱を少し手前に向かせる
+            chestGroup.rotation.y = -Math.PI / 4;
+            
+            // 宝箱を少し照らすライト
+            const chestLight = new THREE.PointLight(0xffd700, 1, CELL_SIZE * 2);
+            chestLight.position.set(0, 1, 0);
+            chestGroup.add(chestLight);
+
+            scene.add(chestGroup);
+
+            // 3. プレイヤー(カメラ)の初期位置設定
+            const startX = 1;
+            const startY = 1;
+            controls.getObject().position.set(
+                (startX - MAZE_WIDTH / 2) * CELL_SIZE + (CELL_SIZE/2),
+                PLAYER_HEIGHT,
+                (startY - MAZE_HEIGHT / 2) * CELL_SIZE + (CELL_SIZE/2)
+            );
+            
+            // 向いている方向をリセット
+            camera.rotation.set(0, 0, 0);
+        }
+
+        // --- 5. 当たり判定と移動ロジック ---
+        function getGridCoords(worldX, worldZ) {
+            const gx = Math.floor((worldX + (MAZE_WIDTH * CELL_SIZE / 2)) / CELL_SIZE);
+            const gy = Math.floor((worldZ + (MAZE_HEIGHT * CELL_SIZE / 2)) / CELL_SIZE);
+            return { x: gx, y: gy };
+        }
+
+        function checkCollision(targetX, targetZ) {
+            // プレイヤーを中心に四隅のポイントを計算して、壁にめり込まないようにする
+            const offsets = [
+                { x: PLAYER_RADIUS, z: PLAYER_RADIUS },
+                { x: PLAYER_RADIUS, z: -PLAYER_RADIUS },
+                { x: -PLAYER_RADIUS, z: PLAYER_RADIUS },
+                { x: -PLAYER_RADIUS, z: -PLAYER_RADIUS }
+            ];
+
+            for (let off of offsets) {
+                const grid = getGridCoords(targetX + off.x, targetZ + off.z);
+                
+                // 迷路の範囲外は壁とみなす
+                if (grid.x < 0 || grid.x >= MAZE_WIDTH || grid.y < 0 || grid.y >= MAZE_HEIGHT) {
+                    return true;
+                }
+                // 壁ブロックなら衝突
+                if (maze[grid.y][grid.x] === 1) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // --- 6. イベント設定 ---
+        function setupEvents() {
+            // UIクリックでゲーム開始
+            startScreen.addEventListener('click', (e) => {
+                // HINTボタンクリック時はゲームを再開させない
+                if (e.target.id !== 'hint-btn') {
+                    controls.lock();
+                }
+            });
+
+            // PointerLockの状態監視
+            controls.addEventListener('lock', () => {
+                startScreen.style.display = 'none';
+                clearScreen.style.display = 'none';
+                mapScreen.style.display = 'none';
+                crosshair.style.display = 'block';
+                hintBtn.style.display = 'none'; // 再開時はHINTボタンを隠す
+                gameState = 'playing';
+            });
+
+            controls.addEventListener('unlock', () => {
+                crosshair.style.display = 'none';
+                if (gameState === 'playing') {
+                    // プレイ中にESC等で解除された場合はポーズメニューとしてスタート画面を表示
+                    startScreen.style.display = 'flex';
+                    startScreen.querySelector('h1').textContent = 'PAUSED';
+                    document.getElementById('click-to-start').textContent = '[ クリックして再開 ]';
+                    hintBtn.style.display = 'block'; // ポーズ時のみHINTボタン表示
+                }
+            });
+
+            // HINTボタン
+            hintBtn.addEventListener('click', () => {
+                startScreen.style.display = 'none';
+                mapScreen.style.display = 'flex';
+                drawMap();
+            });
+
+            // マップ閉じるボタン
+            closeMapBtn.addEventListener('click', () => {
+                mapScreen.style.display = 'none';
+                startScreen.style.display = 'flex';
+            });
+
+            // リトライボタン
+            retryBtn.addEventListener('click', () => {
+                clearScreen.style.display = 'none';
+                generateLevel(); // 迷路再生成
+                controls.lock(); // すぐにスタート
+            });
+
+            // キーボード入力
+            const onKeyDown = function (event) {
+                switch (event.code) {
+                    case 'ArrowUp':
+                    case 'KeyW': moveForward = true; break;
+                    case 'ArrowLeft':
+                    case 'KeyA': moveLeft = true; break;
+                    case 'ArrowDown':
+                    case 'KeyS': moveBackward = true; break;
+                    case 'ArrowRight':
+                    case 'KeyD': moveRight = true; break;
+                }
+            };
+            const onKeyUp = function (event) {
+                switch (event.code) {
+                    case 'ArrowUp':
+                    case 'KeyW': moveForward = false; break;
+                    case 'ArrowLeft':
+                    case 'KeyA': moveLeft = false; break;
+                    case 'ArrowDown':
+                    case 'KeyS': moveBackward = false; break;
+                    case 'ArrowRight':
+                    case 'KeyD': moveRight = false; break;
+                }
+            };
+
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('keyup', onKeyUp);
+
+            // リサイズ対応
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // --- 6.5 マップ描画ロジック ---
+        function drawMap() {
+            const canvas = document.getElementById('map-canvas');
+            const ctx = canvas.getContext('2d');
+            const w = canvas.width;
+            const h = canvas.height;
+            
+            ctx.clearRect(0, 0, w, h);
+            
+            const cellW = w / MAZE_WIDTH;
+            const cellH = h / MAZE_HEIGHT;
+
+            // 1. 迷路の描画
+            for (let y = 0; y < MAZE_HEIGHT; y++) {
+                for (let x = 0; x < MAZE_WIDTH; x++) {
+                    if (maze[y][x] === 1) {
+                        ctx.fillStyle = '#1a1a24'; // 壁
+                    } else {
+                        ctx.fillStyle = '#e0e0e0'; // 通路
+                    }
+                    ctx.fillRect(x * cellW, y * cellH, cellW, cellH);
+                }
+            }
+
+            // 2. 宝箱の位置
+            const goalX = MAZE_WIDTH - 2;
+            const goalY = MAZE_HEIGHT - 2;
+            ctx.fillStyle = '#ffd700'; // 金色
+            ctx.fillRect(goalX * cellW, goalY * cellH, cellW, cellH);
+
+            // 3. プレイヤーの位置と向き
+            const yawObject = controls.getObject();
+            const wx = yawObject.position.x;
+            const wz = yawObject.position.z;
+            
+            // ワールド座標からキャンバス座標への変換
+            const px = (wx + (MAZE_WIDTH * CELL_SIZE / 2)) / CELL_SIZE * cellW;
+            const py = (wz + (MAZE_HEIGHT * CELL_SIZE / 2)) / CELL_SIZE * cellH;
+
+            // プレイヤーの向いている方向
+            const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+            euler.setFromQuaternion(camera.quaternion);
+            const yaw = euler.y;
+
+            ctx.save();
+            ctx.translate(px, py);
+            // Canvasの回転は時計回り。Three.jsの左旋回(正)をCanvasの反時計回りに合わせる
+            ctx.rotate(-yaw);
+
+            // プレイヤーの丸マーク
+            ctx.fillStyle = '#3b82f6'; // 青
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.min(cellW, cellH) * 0.4, 0, Math.PI * 2);
+            ctx.fill();
+            
+            // 視線方向のポインター (Canvas上では上が -Y 方向)
+            ctx.strokeStyle = '#ef4444'; // 赤
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, -Math.min(cellW, cellH) * 1.5); 
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- 7. メインループ ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = Math.min((time - prevTime) / 1000, 0.1); // 最大deltaを制限して壁抜けを防止
+
+            if (gameState === 'playing' && controls.isLocked) {
+                // プレイヤーの向いているYaw角度を取得
+                const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+                euler.setFromQuaternion(camera.quaternion);
+                const yaw = euler.y;
+
+                // 入力に基づくローカルの移動方向
+                let moveX = Number(moveRight) - Number(moveLeft);
+                let moveZ = Number(moveBackward) - Number(moveForward);
+
+                const yawObject = controls.getObject();
+
+                if (moveX !== 0 || moveZ !== 0) {
+                    // 正規化して斜め移動時の速度増加を防ぐ
+                    const length = Math.sqrt(moveX * moveX + moveZ * moveZ);
+                    moveX /= length;
+                    moveZ /= length;
+
+                    // キビキビとした移動速度
+                    const speed = 18.0; 
+
+                    // ローカルの移動ベクトルをワールドの移動ベクトルに変換
+                    const worldDx = (moveX * Math.cos(yaw) + moveZ * Math.sin(yaw)) * speed * delta;
+                    const worldDz = (-moveX * Math.sin(yaw) + moveZ * Math.cos(yaw)) * speed * delta;
+
+                    // 現在位置
+                    const currentX = yawObject.position.x;
+                    const currentZ = yawObject.position.z;
+
+                    // X軸方向の当たり判定
+                    if (!checkCollision(currentX + worldDx, currentZ)) {
+                        yawObject.position.x += worldDx;
+                    }
+
+                    // Z軸方向の当たり判定
+                    if (!checkCollision(currentX, currentZ + worldDz)) {
+                        yawObject.position.z += worldDz;
+                    }
+                }
+                
+                // たいまつの揺らぎエフェクト
+                playerLight.position.copy(yawObject.position);
+                playerLight.intensity = 1.0 + Math.random() * 0.2;
+
+                // ゴール判定
+                if (chestGroup) {
+                    // 宝箱のゆっくりとした浮遊アニメーション
+                    chestGroup.position.y = Math.sin(time / 500) * 0.1;
+
+                    // 距離計算
+                    const dist = yawObject.position.distanceTo(chestGroup.position);
+                    if (dist < CELL_SIZE * 0.8) {
+                        // クリア処理
+                        gameState = 'clear';
+                        controls.unlock();
+                        clearScreen.style.display = 'block';
+                    }
+                }
+            }
+
+            // クリア時の宝箱を開くアニメーション
+            if (gameState === 'clear' && chestLidGroup) {
+                // 約120度フタを開く
+                const targetAngle = -Math.PI / 1.5; 
+                if (chestLidGroup.rotation.x > targetAngle) {
+                    chestLidGroup.rotation.x -= delta * 3.0; // 開くスピード
+                }
+            }
+
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+
+        // アプリケーション起動
+        init();
+    </script>
+</body>
+</html>
